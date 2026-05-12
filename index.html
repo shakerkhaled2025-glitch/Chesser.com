@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>ProChess - Google Sign-In</title>
+    
+    <!-- Dependencies -->
+    <link rel="stylesheet" href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css">
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+    
+    <style>
+        :root {
+            --bg-body: #312e2b;
+            --bg-sidebar: #262421;
+            --chess-green: #81b64c;
+            --accent-border: #403d39;
+        }
+
+        body {
+            background-color: var(--bg-body);
+            color: white;
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            margin: 0;
+            display: flex;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        #main-layout { display: grid; grid-template-columns: 600px 320px; gap: 20px; }
+
+        /* Auth Overlay */
+        #login-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.95); display: flex; justify-content: center; align-items: center; z-index: 1000;
+        }
+
+        .login-box {
+            background: var(--bg-sidebar); padding: 40px; border-radius: 8px; text-align: center; border: 1px solid var(--accent-border);
+        }
+
+        #board { width: 600px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }
+        .sidebar { background: var(--bg-sidebar); padding: 20px; border-radius: 4px; display: flex; flex-direction: column; }
+        .profile-card { background: rgba(0,0,0,0.4); padding: 15px; border-radius: 4px; margin-bottom: 15px; border: 1px solid var(--accent-border); }
+        .username-display { font-weight: bold; color: var(--chess-green); font-size: 1.1rem; }
+        .rating-display { font-size: 2rem; font-weight: bold; color: #ffd700; display: block; }
+        .status-panel { background: rgba(0,0,0,0.2); padding: 15px; border-radius: 4px; margin-bottom: 20px; border-left: 4px solid var(--chess-green); }
+        .controls { display: flex; flex-direction: column; gap: 10px; }
+        input, select { background: #1a1917; border: 1px solid var(--accent-border); color: white; padding: 12px; border-radius: 4px; }
+        button { background: var(--chess-green); color: white; border: none; padding: 12px; font-weight: bold; border-radius: 4px; cursor: pointer; }
+        .id-label { font-size: 0.75rem; color: #989795; text-transform: uppercase; margin-top: 10px; display: block; }
+        .hidden { display: none !important; }
+        .board-green .black-3c85d { background-color: #769656 !important; }
+        .board-green .white-1e1d7 { background-color: #eeeee2 !important; }
+    </style>
+</head>
+<body>
+
+    <!-- Google Login Overlay -->
+    <div id="login-overlay">
+        <div class="login-box">
+            <h2 style="color:var(--chess-green)">ProChess Online</h2>
+            <p style="color: #989795;">Sign in with Google to play ranked matches.</p>
+            <div id="buttonDiv" style="display: flex; justify-content: center;"></div>
+        </div>
+    </div>
+
+    <div id="main-layout">
+        <div id="board" class="board-green"></div>
+
+        <div class="sidebar">
+            <div class="profile-card">
+                <span class="id-label">Player</span>
+                <span id="display-name" class="username-display">Guest</span>
+                <span class="id-label">Elo Rating</span>
+                <span id="rating-num" class="rating-display">1200</span>
+            </div>
+
+            <div class="status-panel"><div id="status">Sign in to start</div></div>
+
+            <div class="controls">
+                <input type="text" id="remote-id" placeholder="Opponent's Peer ID">
+                <button id="connect-btn">SEND CHALLENGE</button>
+
+                <span class="id-label">Board Settings</span>
+                <select id="board-theme-select">
+                    <option value="board-green">Chess.com Theme</option>
+                    <option value="board-default">Classic Wood</option>
+                </select>
+                <button onclick="localStorage.clear(); location.reload();" style="background:#cc3333; margin-top:10px;">SIGN OUT</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://code.jquery.com/jquery-3.5.1.min.js"></script>
+    <script src="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+    <script src="https://unpkg.com/peerjs@1.4.7/dist/peerjs.min.js"></script>
+
+    <script>
+        var board = null;
+        var game = new Chess();
+        var peer = null;
+        var conn = null;
+        var playerColor = 'w';
+        var username = localStorage.getItem('chess_username');
+        var gameInProgress = false;
+
+        // --- Google Auth Configuration ---
+        window.onload = function () {
+            google.accounts.id.initialize({
+                client_id: "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com", // REPLACE THIS!
+                callback: handleCredentialResponse
+            });
+            google.accounts.id.renderButton(
+                document.getElementById("buttonDiv"),
+                { theme: "outline", size: "large" } 
+            );
+            
+            // Auto-login if username exists
+            if (username) {
+                $('#login-overlay').addClass('hidden');
+                initializeGame(username);
+            }
+        };
+
+        function handleCredentialResponse(response) {
+            const payload = parseJwt(response.credential);
+            // Sanitize name for PeerJS ID
+            const safeName = payload.name.toLowerCase().replace(/\s+/g, '-');
+            localStorage.setItem('chess_username', safeName);
+            username = safeName;
+            $('#login-overlay').addClass('hidden');
+            initializeGame(safeName);
+        }
+
+        function parseJwt(token) {
+            var base64Url = token.split('.')[1];
+            var base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+            return JSON.parse(window.atob(base64));
+        }
+
+        // --- Game Initialization ---
+        function initializeGame(id) {
+            $('#display-name').text(id);
+            const savedRating = localStorage.getItem('rating_' + id) || 1200;
+            $('#rating-num').text(savedRating);
+            
+            peer = new Peer(id);
+            
+            peer.on('connection', c => {
+                if (conn) return;
+                conn = c;
+                playerColor = 'b';
+                board.orientation('black');
+                setupNetwork();
+            });
+
+            setupBoard();
+        }
+
+        function setupNetwork() {
+            conn.on('open', () => {
+                $('#status').text("Playing vs " + conn.peer);
+                gameInProgress = true;
+            });
+            conn.on('data', data => {
+                game.move(data);
+                board.position(game.fen());
+                updateRatingStatus();
+            });
+        }
+
+        $('#connect-btn').on('click', () => {
+            const rid = $('#remote-id').val().trim().toLowerCase();
+            if(!rid || rid === username) return;
+            conn = peer.connect(rid);
+            playerColor = 'w';
+            setupNetwork();
+        });
+
+        function onDrop(source, target) {
+            if (!gameInProgress) return 'snapback';
+            var move = game.move({ from: source, to: target, promotion: 'q' });
+            if (move === null) return 'snapback';
+            if (conn) conn.send(move);
+            updateRatingStatus();
+        }
+
+        function updateRatingStatus() {
+            if (game.in_checkmate()) {
+                gameInProgress = false;
+                let won = game.turn() !== playerColor;
+                $('#status').text(won ? "VICTORY!" : "DEFEAT!");
+                
+                let curRating = parseInt(localStorage.getItem('rating_' + username)) || 1200;
+                let newRating = won ? curRating + 32 : curRating - 32;
+                localStorage.setItem('rating_' + username, newRating);
+                $('#rating-num').text(newRating);
+            } else {
+                $('#status').text(game.turn() === 'w' ? "White to Move" : "Black to Move");
+            }
+        }
+
+        function setupBoard() {
+            board = ChessBoard('board', {
+                draggable: true, position: 'start',
+                onDragStart: (s, p) => gameInProgress && p.startsWith(playerColor),
+                onDrop: onDrop,
+                onSnapEnd: () => board.position(game.fen()),
+                pieceTheme: 'https://chessboardjs.com/img/chesspieces/wikipedia/{piece}.png'
+            });
+        }
+
+        $('#board-theme-select').on('change', function() {
+            $('#board').removeClass('board-green board-default').addClass(this.value);
+        });
+    </script>
+</body>
+</html>
